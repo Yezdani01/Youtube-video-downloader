@@ -1,0 +1,6 @@
+services:
+  - type: web
+    name: framekeep
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
