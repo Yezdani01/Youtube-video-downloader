@@ -72,10 +72,23 @@
         </div>
         <button class="primary" id="submit" type="submit"><span class="icon-download" aria-hidden="true"></span> <span id="submit-label">Prepare download</span></button>
         <div id="status-panel" class="status-panel" hidden>
-          <p id="status" role="status"></p>
-          <progress id="progress" max="100" aria-label="Download progress" hidden></progress>
+          <div class="status-heading">
+            <span class="status-icon" aria-hidden="true"></span>
+            <div class="status-copy">
+              <p class="status-stage" id="status-stage"></p>
+              <p class="status-message" id="status" role="status"></p>
+            </div>
+            <span class="status-percent" id="status-percent" aria-hidden="true" hidden></span>
+          </div>
+          <div class="progress-track" id="progress" role="progressbar" aria-label="Download progress" aria-valuemin="0" aria-valuemax="100" hidden>
+            <span class="progress-fill" id="progress-fill"></span>
+          </div>
           <a id="save-file" class="primary save-file" hidden><span class="icon-download" aria-hidden="true"></span> Save file</a>
           <p id="expiry" class="hint" hidden>Files expire after 10 minutes.</p>
+          <div class="local-retry" id="local-retry" hidden>
+            <a id="local-link" class="local-action" target="_blank" rel="noopener noreferrer">Open local Framekeep</a>
+            <a class="local-setup" href="https://github.com/Yezdani01/Youtube-video-downloader#run-locally" target="_blank" rel="noopener noreferrer">Local setup</a>
+          </div>
         </div>
       </form>
     </section>

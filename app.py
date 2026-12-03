@@ -2,7 +2,6 @@
 
 from dataclasses import dataclass
 import json
-import os
 from pathlib import Path
 import re
 import shutil
@@ -35,9 +34,10 @@ MAX_RECORDS = 24
 class Job:
     directory: Path
     state: str = "starting"
-    percent: int = 0
+    percent: int | None = None
     message: str = "Connecting to YouTube…"
     file: Path | None = None
+    error_code: str | None = None
 
 
 jobs: dict[str, Job] = {}
@@ -77,7 +77,7 @@ def download_command(job, video_id, media, quality):
         "--max-filesize", str(MAX_BYTES),
         "--match-filters", f"duration <=? {MAX_SECONDS} & !is_live",
         "--no-colors", "--newline", "--no-simulate", "--progress",
-        "--progress-template", "download:PROGRESS:%(progress._percent_str)s",
+        "--progress-template", "download:PROGRESS:%(info.vcodec)s:%(info.acodec)s:%(progress._percent_str)s",
         "--progress-template", "postprocess:PROCESSING",
         "--print", "after_move:FILE:%(filepath)j",
         "--output", str(job.directory / "%(title).150B [%(id)s].%(ext)s"),
@@ -116,6 +116,8 @@ def expire(job_id):
 def run_download(job_id, job, video_id, media, quality):
     errors = []
     candidate = None
+    split_video = False
+    download_percent = None
     try:
         with subprocess.Popen(
             download_command(job, video_id, media, quality),
@@ -137,12 +139,21 @@ def run_download(job_id, job, video_id, media, quality):
                         except (TypeError, ValueError):
                             candidate = None
                     elif line.startswith("PROGRESS:"):
-                        percent = re.search(r"([0-9]+)(?:\.[0-9]+)?%", line)
+                        _, vcodec, acodec, raw_percent = line.split(":", 3)
+                        percent = re.search(r"([0-9]+(?:\.[0-9]+)?)%", raw_percent)
                         if percent:
-                            update_job(job, state="downloading",
-                                       percent=min(99, int(percent[1])), message="Downloading from YouTube…")
+                            amount = min(100, float(percent[1]))
+                            if media == "video" and acodec == "none" and vcodec not in {"none", "NA"}:
+                                split_video = True
+                                amount *= 0.8
+                            elif split_video and vcodec == "none":
+                                amount = 80 + amount * 0.2
+                            download_percent = max(download_percent or 0, min(99, int(amount)))
+                        update_job(job, state="downloading", percent=download_percent,
+                                   message="Downloading from YouTube…")
                     elif line == "PROCESSING":
-                        update_job(job, state="processing", message="Preparing your file…")
+                        message = "Converting to MP3…" if media == "audio" else "Finishing your MP4…"
+                        update_job(job, state="processing", percent=None, message=message)
                     elif ("error:" in line.lower() or "does not pass filter" in line.lower()
                           or "max-filesize" in line.lower()):
                         errors.append(line)
@@ -159,14 +170,15 @@ def run_download(job_id, job, video_id, media, quality):
                 update_job(job, state="ready", percent=100, message="Your file is ready.", file=candidate)
                 return
             errors.append("max-filesize")
+        error_code = None
         if exit_code == -signal.SIGKILL:
             message = "The download took too long. Try a shorter video or a lower resolution."
         else:
-            message = download_error(" ".join(errors).lower())
+            message, error_code = download_error(" ".join(errors).lower())
             if errors:
                 app.logger.warning("Download failed for %s: %s", video_id, " | ".join(errors[-2:]))
         shutil.rmtree(job.directory, ignore_errors=True)
-        update_job(job, state="failed", message=message)
+        update_job(job, state="failed", message=message, error_code=error_code)
     except (OSError, ValueError):
         app.logger.exception("Could not run download for %s", video_id)
         shutil.rmtree(job.directory, ignore_errors=True)
@@ -179,15 +191,15 @@ def run_download(job_id, job, video_id, media, quality):
 
 
 def download_error(details):
-    if "sign in" in details or "sign-in" in details or "bot" in details or "429" in details:
-        return "YouTube restricted the request. Try a different public video or try again later."
+    if re.search(r"confirm you(?:['’]re| are) not a bot|http error 429", details):
+        return "YouTube restricted this connection.", "youtube_restricted"
     if "does not pass filter" in details:
-        return "Choose a finished video that is 20 minutes or shorter."
+        return "Choose a finished video that is 20 minutes or shorter.", None
     if "max-filesize" in details:
-        return "The file exceeds 200 MB. Try a lower resolution or MP3."
+        return "The file exceeds 200 MB. Try a lower resolution or MP3.", None
     if "format is not available" in details or "requested format" in details:
-        return "That format is unavailable for this video. Try another quality or MP3."
-    return "This video couldn't be downloaded. Check that it is public and try again."
+        return "That format is unavailable for this video. Try another quality or MP3.", None
+    return "This video couldn't be downloaded. Check that it is public and try again.", None
 
 
 @app.after_request
@@ -211,7 +223,7 @@ def home():
 def health():
     if not all(shutil.which(program) for program in ("ffmpeg", "ffprobe", "node")):
         return {"status": "missing runtime dependency"}, 503
-    return {"status": "ok"}
+    return {"status": "ok", "service": "framekeep"}
 
 
 @app.post("/api/jobs")
@@ -253,7 +265,7 @@ def get_job(job_id):
         if not job:
             return {"error": "This download expired. Start a new download."}, 404
         return jsonify(state=job.state, percent=job.percent, message=job.message,
-                       filename=job.file.name if job.file else None)
+                       filename=job.file.name if job.file else None, error_code=job.error_code)
 
 
 @app.get("/api/jobs/<job_id>/file")
@@ -266,4 +278,19 @@ def get_file(job_id):
 
 
 if __name__ == "__main__":
-    app.run(host="127.0.0.1", port=int(os.environ.get("PORT", "8000")))
+    from argparse import ArgumentParser
+    from os import environ
+    import webbrowser
+
+    from werkzeug.serving import make_server
+
+    parser = ArgumentParser(description="Run Framekeep on this computer.")
+    parser.add_argument("--open", action="store_true", help="Open Framekeep in your browser.")
+    args = parser.parse_args()
+    port = int(environ.get("PORT", "8000"))
+    with make_server("127.0.0.1", port, app, threaded=True) as server:
+        address = f"http://127.0.0.1:{server.server_port}/"
+        print(f"Framekeep is running at {address}", flush=True)
+        if args.open:
+            webbrowser.open(address)
+        server.serve_forever()
